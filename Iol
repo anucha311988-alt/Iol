@@ -1,0 +1,141 @@
+-- LocalScript (วางใน StarterPlayerScripts)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+-- ===== ตั้งค่าที่ปรับได้ =====
+local Config = {
+	WalkSpeed = 32,          -- ความเร็ววิ่ง (ปกติ 16)
+	JumpPower = 75,          -- แรงกระโดด (ปกติ 50)
+	FOVRadius = 140,         -- รัศมีวง FOV (พิกเซล)
+	ShowFOVCircle = true,    -- แสดงวง FOV
+	AimLockEnabled = true,   -- เปิด/ปิด ล็อคหัว
+	AimSmoothness = 0.25,    -- ความนุ่มในการหันกล้อง (0.1 - 1.0)
+	TeamCheck = true,        -- ไม่ล็อคพวกเดียวกัน
+	WallCheck = true,        -- เช็กว่ามีกำแพงบังหัวไหม
+}
+
+-- ===== ตั้งค่า Movement =====
+local function applyMovement(character)
+	local humanoid = character:WaitForChild("Humanoid", 5)
+	if not humanoid then return end
+
+	humanoid.UseJumpPower = true
+	humanoid.WalkSpeed = Config.WalkSpeed
+	humanoid.JumpPower = Config.JumpPower
+end
+
+if player.Character then
+	applyMovement(player.Character)
+end
+player.CharacterAdded:Connect(applyMovement)
+
+-- ===== สร้างวง FOV ด้วย Drawing API (ใช้ใน Client ที่รองรับ) =====
+local fovCircle
+if Drawing then
+	fovCircle = Drawing.new("Circle")
+	fovCircle.Thickness = 1.5
+	fovCircle.NumSides = 64
+	fovCircle.Filled = false
+	fovCircle.Color = Color3.fromRGB(0, 255, 170)
+	fovCircle.Transparency = 0.85
+end
+
+-- ฟังก์ชันปรับค่าแบบเรียลไทม์จากที่อื่นหรือในสคริปต์
+local function setStats(speed, jump, fovRadius)
+	if speed then Config.WalkSpeed = speed end
+	if jump then Config.JumpPower = jump end
+	if fovRadius then Config.FOVRadius = fovRadius end
+
+	if player.Character then
+		local humanoid = player.Character:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			humanoid.WalkSpeed = Config.WalkSpeed
+			humanoid.JumpPower = Config.JumpPower
+		end
+	end
+end
+
+-- ===== เช็กสิ่งกีดขวาง =====
+local function isVisible(headPart, character)
+	if not Config.WallCheck then return true end
+
+	local origin = camera.CFrame.Position
+	local direction = headPart.Position - origin
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { player.Character, character }
+
+	local result = workspace:Raycast(origin, direction, params)
+	return result == nil
+end
+
+-- ===== หาหัวเป้าหมายที่ใกล้ศูนย์กลางจอที่สุดในวง FOV =====
+local function getClosestHeadInFOV()
+	local viewportCenter = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+	local bestHead = nil
+	local bestDist = Config.FOVRadius
+
+	for _, other in ipairs(Players:GetPlayers()) do
+		if other == player then continue end
+		if Config.TeamCheck and player.Team and other.Team == player.Team then continue end
+
+		local char = other.Character
+		local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+		local head = char and char:FindFirstChild("Head")
+
+		if humanoid and humanoid.Health > 0 and head then
+			local screenPos, onScreen = camera:WorldToViewportPoint(head.Position)
+			if onScreen and screenPos.Z > 0 then
+				local dist = (Vector2.new(screenPos.X, screenPos.Y) - viewportCenter).Magnitude
+				if dist <= bestDist and isVisible(head, char) then
+					bestDist = dist
+					bestHead = head
+				end
+			end
+		end
+	end
+
+	return bestHead
+end
+
+-- ===== ลูปอัปเดตทุกเฟรม =====
+local isHoldingAim = false
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		isHoldingAim = true
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		isHoldingAim = false
+	end
+end)
+
+RunService.RenderStepped:Connect(function()
+	local center = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+
+	if fovCircle then
+		fovCircle.Visible = Config.ShowFOVCircle
+		fovCircle.Position = center
+		fovCircle.Radius = Config.FOVRadius
+	end
+
+	if Config.AimLockEnabled and isHoldingAim then
+		local targetHead = getClosestHeadInFOV()
+		if targetHead then
+			local currentCF = camera.CFrame
+			local targetCF = CFrame.lookAt(currentCF.Position, targetHead.Position)
+			camera.CFrame = currentCF:Lerp(targetCF, math.clamp(Config.AimSmoothness, 0.05, 1))
+		end
+	end
+end)
+
+-- ตัวอย่างการปรับค่า: setStats(40, 90, 200)
